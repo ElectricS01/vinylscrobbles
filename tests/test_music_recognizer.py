@@ -9,7 +9,8 @@ import asyncio
 # Add src to path for imports
 sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
-from music_recognizer import MusicRecognizer, RecognitionResult
+import music_recognizer
+from music_recognizer import AudDProvider, MusicRecognizer, RecognitionResult, ShazamProvider
 
 
 class TestMusicRecognizer:
@@ -115,6 +116,67 @@ class TestMusicRecognizer:
         finally:
             if os.path.exists(audio_file):
                 os.unlink(audio_file)
+
+    def test_audd_provider_uses_aiohttp_multipart_form(self):
+        response = Mock(status=200)
+        response.json = AsyncMock(return_value={
+            "status": "success",
+            "result": {"title": "Test Song", "artist": "Test Artist"}
+        })
+        response_context = AsyncMock()
+        response_context.__aenter__.return_value = response
+        session = Mock()
+        session.post.return_value = response_context
+        session_context = AsyncMock()
+        session_context.__aenter__.return_value = session
+
+        with patch('music_recognizer.get_config') as get_config, \
+             patch('music_recognizer.aiohttp.ClientSession', return_value=session_context):
+            get_config.return_value.get_secret.return_value = 'test-key'
+            provider = AudDProvider({'enabled': True})
+            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as audio_file:
+                audio_file.write(b'audio')
+            try:
+                result = asyncio.run(provider.recognize(audio_file.name))
+            finally:
+                os.unlink(audio_file.name)
+
+        assert result.success
+        request_data = session.post.call_args.kwargs['data']
+        assert isinstance(request_data, music_recognizer.aiohttp.FormData)
+        assert 'files' not in session.post.call_args.kwargs
+
+    def test_audd_provider_is_unavailable_without_api_key(self):
+        with patch('music_recognizer.get_config') as get_config:
+            get_config.return_value.get_secret.return_value = ''
+            provider = AudDProvider({'enabled': True})
+
+        assert not provider.is_available()
+
+    @pytest.mark.parametrize('response', [
+        {
+            'matches': [{'id': 'match-id'}],
+            'track': {'subtitle': 'Test Artist', 'title': 'Test Song'}
+        },
+        {
+            'matches': [{'track': {'subtitle': 'Test Artist', 'title': 'Test Song'}}]
+        }
+    ])
+    def test_shazam_provider_uses_current_recognition_method(self, response):
+        provider = ShazamProvider({'enabled': True})
+        shazam_client = Mock()
+        shazam_client.recognize = AsyncMock(return_value=response)
+        shazam_client.http_client.close = AsyncMock()
+
+        with patch('music_recognizer.SHAZAM_AVAILABLE', True), \
+             patch('music_recognizer.Shazam', return_value=shazam_client):
+            result = asyncio.run(provider.recognize('test.wav'))
+
+        shazam_client.recognize.assert_awaited_once_with('test.wav')
+        shazam_client.http_client.close.assert_awaited_once()
+        assert result.success
+        assert result.artist == 'Test Artist'
+        assert result.title == 'Test Song'
 
     @patch('music_recognizer.aiohttp.ClientSession')
     def test_recognize_track_network_error(self, mock_session):

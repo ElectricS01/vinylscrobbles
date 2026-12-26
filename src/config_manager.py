@@ -64,7 +64,7 @@ class ConfigManager:
                         self._secrets[key.strip()] = value.strip()
         
         for key, value in os.environ.items():
-            if key.startswith(('LASTFM_', 'AUDD_', 'FLASK_', 'SHAZAM_', 'ACRCLOUD_')):
+            if key.startswith(('LASTFM_', 'AUDD_', 'FLASK_', 'SHAZAM_', 'ACRCLOUD_', 'WEBSITE_')):
                 self._secrets[key] = value
     
     def get(self, key_path: str, default: Any = None) -> Any:

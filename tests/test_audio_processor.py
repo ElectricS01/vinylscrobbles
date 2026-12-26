@@ -26,7 +26,7 @@ class TestAudioProcessor:
                 'silence_threshold': 0.01,
                 'silence_duration': 2.0,
                 'recording_duration': 30.0,
-                'max_recording_duration': 120.0
+                'max_recording_duration': 60.0
             }
             mock_get_config.return_value = config_mock
             yield mock_get_config
@@ -72,9 +72,61 @@ class TestAudioProcessor:
         assert processor.sample_rate == 44100
         assert processor.chunk_size == 1024
         assert processor.channels == 2
+        assert processor.format == 8
         assert processor.silence_threshold == 0.01
+        assert processor.max_recording_duration == 60.0
         assert processor.is_running is False
         assert processor.is_recording is False
+
+    def test_silence_callbacks_fire_once_per_pause(self, mock_config, mock_pyaudio):
+        pause_called = threading.Event()
+        resume_called = threading.Event()
+        pause_calls = []
+        resume_calls = []
+
+        def on_paused():
+            pause_calls.append(True)
+            pause_called.set()
+
+        def on_resumed():
+            resume_calls.append(True)
+            resume_called.set()
+
+        processor = AudioProcessor(
+            on_audio_paused=on_paused,
+            on_audio_resumed=on_resumed
+        )
+
+        processor._handle_silence(100.0)
+        processor._handle_silence(101.9)
+        assert not pause_called.is_set()
+        processor._handle_silence(102.1)
+        assert pause_called.wait(timeout=1)
+
+        processor._handle_silence(103.0)
+        assert len(pause_calls) == 1
+        processor._handle_music(104.0, np.ones(2, dtype=np.int16))
+        assert resume_called.wait(timeout=1)
+        processor._handle_music(105.0, np.ones(2, dtype=np.int16))
+        assert len(resume_calls) == 1
+
+    def test_silence_stop_callback_fires_once_after_30_seconds(self, mock_config, mock_pyaudio):
+        stop_called = threading.Event()
+        stop_calls = []
+
+        def on_stopped():
+            stop_calls.append(True)
+            stop_called.set()
+
+        processor = AudioProcessor(on_audio_stopped=on_stopped)
+        processor._handle_silence(100.0)
+        processor._handle_silence(129.9)
+        assert not stop_called.is_set()
+        processor._handle_silence(130.0)
+        assert stop_called.wait(timeout=1)
+
+        processor._handle_silence(131.0)
+        assert len(stop_calls) == 1
     
     def test_audio_processor_start_stop(self, mock_config, mock_pyaudio):
         """Test AudioProcessor start and stop monitoring."""

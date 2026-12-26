@@ -17,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import json
 
+logger = logging.getLogger(__name__)
+
 try:
     from shazamio import Shazam
     SHAZAM_AVAILABLE = True
@@ -25,8 +27,6 @@ except ImportError:
     logger.warning("shazamio not available. Install with: pip install shazamio")
 
 from config_manager import get_config
-
-logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -74,7 +74,7 @@ class AudDProvider(BaseRecognitionProvider):
     
     def is_available(self) -> bool:
         """Check if AudD is available and configured."""
-        return self.enabled and self.api_key is not None
+        return self.enabled and bool(self.api_key)
     
     async def recognize(self, audio_file: str) -> RecognitionResult:
         """Recognize music using AudD API."""
@@ -92,18 +92,14 @@ class AudDProvider(BaseRecognitionProvider):
                 audio_data = f.read()
             
             # Prepare the request
-            data = {
-                'api_token': self.api_key,
-                'return': 'apple_music,spotify,deezer,napster,musicbrainz'
-            }
-            
-            files = {
-                'file': ('audio.wav', audio_data, 'audio/wav')
-            }
+            data = aiohttp.FormData()
+            data.add_field('api_token', self.api_key)
+            data.add_field('return', 'apple_music,spotify,deezer,napster,musicbrainz')
+            data.add_field('file', audio_data, filename='audio.wav', content_type='audio/wav')
             
             # Make the API request
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=self.timeout)) as session:
-                async with session.post(self.api_url, data=data, files=files) as response:
+                async with session.post(self.api_url, data=data) as response:
                     if response.status == 200:
                         result_data = await response.json()
                         return self._parse_audd_response(result_data)
@@ -190,13 +186,10 @@ class ShazamProvider(BaseRecognitionProvider):
     
     def __init__(self, config: Dict[str, Any]):
         super().__init__('shazam', config)
-        self.shazam_client = None
-        if SHAZAM_AVAILABLE:
-            self.shazam_client = Shazam()
     
     def is_available(self) -> bool:
         """Check if Shazam is available."""
-        return self.enabled and SHAZAM_AVAILABLE and self.shazam_client is not None
+        return self.enabled and SHAZAM_AVAILABLE
     
     async def recognize(self, audio_file: str) -> RecognitionResult:
         """Recognize music using Shazam API."""
@@ -208,9 +201,9 @@ class ShazamProvider(BaseRecognitionProvider):
                 error_message="Shazam not available or not configured"
             )
         
+        client = Shazam()
         try:
-            # Shazam requires the audio file path
-            result_data = await self.shazam_client.recognize_song(audio_file)
+            result_data = await client.recognize(audio_file)
             return self._parse_shazam_response(result_data)
         
         except Exception as e:
@@ -222,14 +215,18 @@ class ShazamProvider(BaseRecognitionProvider):
                 provider=self.name,
                 error_message=error_msg
             )
+        finally:
+            await client.http_client.close()
     
     def _parse_shazam_response(self, data: Dict[str, Any]) -> RecognitionResult:
         """Parse Shazam API response."""
         try:
-            if data.get('matches') and len(data['matches']) > 0:
-                match = data['matches'][0]
-                track = match.get('track', {})
-                
+            matches = data.get('matches') or []
+            track = data.get('track')
+            if not isinstance(track, dict) or not track:
+                track = matches[0].get('track', {}) if matches else {}
+
+            if track.get('title') and track.get('subtitle'):
                 artist = track.get('subtitle', '')
                 title = track.get('title', '')
                 
@@ -264,13 +261,13 @@ class ShazamProvider(BaseRecognitionProvider):
                     year=year,
                     metadata=data
                 )
-            else:
-                return RecognitionResult(
-                    success=False,
-                    confidence=0.0,
-                    provider=self.name,
-                    error_message="No match found"
-                )
+
+            return RecognitionResult(
+                success=False,
+                confidence=0.0,
+                provider=self.name,
+                error_message="No match found"
+            )
         
         except Exception as e:
             return RecognitionResult(

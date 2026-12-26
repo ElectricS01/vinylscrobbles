@@ -24,12 +24,21 @@ logger = logging.getLogger(__name__)
 class AudioProcessor:
     """Manages audio capture and processing for vinyl recognition."""
     
-    def __init__(self, on_track_detected: Optional[Callable[[str], None]] = None):
+    def __init__(
+        self,
+        on_track_detected: Optional[Callable[[str], None]] = None,
+        on_audio_paused: Optional[Callable[[], None]] = None,
+        on_audio_resumed: Optional[Callable[[], None]] = None,
+        on_audio_stopped: Optional[Callable[[], None]] = None
+    ):
         """
         Initialize the audio processor.
         
         Args:
             on_track_detected: Callback function when a track is detected
+            on_audio_paused: Callback after audio remains silent for the configured duration
+            on_audio_resumed: Callback when audio resumes after a detected pause
+            on_audio_stopped: Callback after audio remains silent for the stop duration
         """
         # Defensive: ensure all attributes exist even if init fails
         self._audio_thread = None
@@ -40,10 +49,15 @@ class AudioProcessor:
         self.is_running = False
         self.current_recording = []
         self.silence_start_time = None
+        self._silence_notified = False
+        self._stop_notified = False
         self.music_start_time = None
         self.last_track_end_time = 0
         self._lock = threading.Lock()
         self.on_track_detected = on_track_detected
+        self.on_audio_paused = on_audio_paused
+        self.on_audio_resumed = on_audio_resumed
+        self.on_audio_stopped = on_audio_stopped
         # Now proceed with normal initialization
         self.config = get_config()
         self.audio_config = self.config.get_audio_config()
@@ -53,19 +67,22 @@ class AudioProcessor:
         self.sample_rate = self.audio_config.get('sample_rate', 44100)
         self.chunk_size = self.audio_config.get('chunk_size', 4096)
         self.channels = self.audio_config.get('channels', 2)
-        self.format = getattr(pyaudio, f'pa{self.audio_config.get("format", "int16").upper()}')
+        self.format = getattr(pyaudio, f'pa{self.audio_config.get("format", "int16").title()}')
         
         # Detection settings
         self.silence_threshold = self.audio_config.get('silence_threshold', 0.01)
         self.silence_duration = self.audio_config.get('silence_duration', 2.0)
         self.recording_duration = self.audio_config.get('recording_duration', 30.0)
-        self.max_recording_duration = self.audio_config.get('max_recording_duration', 120.0)
+        self.max_recording_duration = self.audio_config.get('max_recording_duration', 60.0)
+        self.stop_duration = self.audio_config.get('stop_duration', 30.0)
         
         # State management
         self.is_recording = False
         self.is_running = False
         self.current_recording = []
         self.silence_start_time = None
+        self._silence_notified = False
+        self._stop_notified = False
         self.music_start_time = None
         self.last_track_end_time = 0
         
@@ -210,6 +227,16 @@ class AudioProcessor:
             self.silence_start_time = current_time
         
         silence_duration = current_time - self.silence_start_time
+
+        if silence_duration >= self.silence_duration and not self._silence_notified:
+            self._silence_notified = True
+            if self.on_audio_paused:
+                threading.Thread(target=self.on_audio_paused, daemon=True).start()
+
+        if silence_duration >= self.stop_duration and not self._stop_notified:
+            self._stop_notified = True
+            if self.on_audio_stopped:
+                threading.Thread(target=self.on_audio_stopped, daemon=True).start()
         
         # If we were recording and silence has lasted long enough, finish recording
         if (self.is_recording and 
@@ -222,6 +249,12 @@ class AudioProcessor:
     
     def _handle_music(self, current_time: float, audio_data: np.ndarray):
         """Handle detected music."""
+        if self._silence_notified:
+            self._silence_notified = False
+            if self.on_audio_resumed:
+                threading.Thread(target=self.on_audio_resumed, daemon=True).start()
+        self._stop_notified = False
+
         # Reset silence tracking
         self.silence_start_time = None
         

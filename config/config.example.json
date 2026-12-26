@@ -8,7 +8,8 @@
     "silence_threshold": 0.01,
     "silence_duration": 2.0,
     "recording_duration": 30.0,
-    "max_recording_duration": 120.0
+    "max_recording_duration": 60.0,
+    "stop_duration": 30.0
   },
   "recognition": {
     "providers": {
@@ -29,6 +30,11 @@
     "rate_limit_delay": 1.0
   },
   "scrobbling": {
+    "website": {
+      "enabled": true,
+      "api_origin": "https://electrics01.com",
+      "timeout": 10
+    },
     "lastfm": {
       "enabled": true,
       "api_url": "https://ws.audioscrobbler.com/2.0/",

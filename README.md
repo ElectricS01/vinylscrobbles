@@ -208,7 +208,7 @@ If you prefer manual installation or need to customize the setup:
 
 ### Required API Keys
 
-1. **Last.fm API** (Required for scrobbling):
+1. **Last.fm API** (Optional; required only for Last.fm scrobbling):
    - Go to https://www.last.fm/api/account/create
    - Create an application to get API key and secret
    - Add API credentials to `config/secrets.env`:
@@ -241,6 +241,25 @@ If you prefer manual installation or need to customize the setup:
    ```
    FLASK_SECRET_KEY=your_generated_key_here
    ```
+
+### ElectricS01 Website Scrobbling
+
+Website scrobbling is independent of Last.fm. Set `scrobbling.website.api_origin`
+in `config/config.json` (the default is `https://electrics01.com`) and add your
+website session token to `config/secrets.env`:
+
+```
+WEBSITE_SESSION_TOKEN=your_website_session_token
+```
+
+Use the raw session token from your website login, without a `Bearer` prefix.
+The app validates the token at startup and sends each newly recognized track to
+`/api/scrobble`. Shazam artwork is included when available and within the
+backend's size limit; oversized covers are resized and compressed as JPEG.
+When input audio is silent for the configured `silence_duration`, the website
+playback is marked paused and returns to now-playing when audio resumes. If
+silence continues for `stop_duration` (30 seconds by default), it is marked
+stopped.
 
 ### Recognition Provider Configuration
 

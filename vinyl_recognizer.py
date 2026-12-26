@@ -22,10 +22,12 @@ from src.config_manager import initialize_config
 from src.audio_processor import AudioProcessor
 from src.music_recognizer import MusicRecognizer
 from src.lastfm_scrobbler import LastFMScrobbler
+from src.website_scrobbler import WebsiteScrobbler
 from src.duplicate_detector import DuplicateDetector
 from src.database import DatabaseManager
 
 # Configure logging
+Path('logs').mkdir(parents=True, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -52,8 +54,17 @@ class VinylRecognitionSystem:
         self.database = DatabaseManager()
         self.duplicate_detector = DuplicateDetector(self.database)
         self.lastfm_scrobbler = LastFMScrobbler(self.database)
+        self.website_scrobbler = WebsiteScrobbler()
         self.music_recognizer = MusicRecognizer()
-        self.audio_processor = AudioProcessor(on_track_detected=self.on_track_detected)
+        self._audio_silent = threading.Event()
+        self._audio_stopped = threading.Event()
+        self._website_event_lock = threading.Lock()
+        self.audio_processor = AudioProcessor(
+            on_track_detected=self.on_track_detected,
+            on_audio_paused=self.on_audio_paused,
+            on_audio_resumed=self.on_audio_resumed,
+            on_audio_stopped=self.on_audio_stopped
+        )
         
         # System state
         self.running = False
@@ -62,6 +73,7 @@ class VinylRecognitionSystem:
             'tracks_processed': 0,
             'tracks_recognized': 0,
             'tracks_scrobbled': 0,
+            'website_scrobbles': 0,
             'duplicates_detected': 0,
             'errors': 0
         }
@@ -83,6 +95,8 @@ class VinylRecognitionSystem:
         try:
             # Check system readiness
             self._check_system_readiness()
+            if self.website_scrobbler.is_available():
+                self.website_scrobbler.test_connection()
             
             # Start components
             self.running = True
@@ -138,6 +152,30 @@ class VinylRecognitionSystem:
             logger.error(f"Error during cleanup: {e}")
         
         logger.info("Vinyl Recognition System stopped")
+
+    def on_audio_paused(self):
+        """Send a pause event after the input has remained silent."""
+        self._audio_silent.set()
+        with self._website_event_lock:
+            if self._audio_silent.is_set():
+                self.website_scrobbler.pause()
+
+    def on_audio_resumed(self):
+        """Send a now-playing event when audio resumes after silence."""
+        self._audio_silent.clear()
+        self._audio_stopped.clear()
+        with self._website_event_lock:
+            if not self._audio_silent.is_set():
+                self.website_scrobbler.resume()
+
+    def on_audio_stopped(self):
+        """Send a stopped event after prolonged silence."""
+        self._audio_silent.set()
+        self._audio_stopped.set()
+        with self._website_event_lock:
+            if self._audio_silent.is_set() and self._audio_stopped.is_set():
+                self.website_scrobbler.pause()
+                self.website_scrobbler.stop()
     
     def _check_system_readiness(self):
         """Check if system is ready to start."""
@@ -206,6 +244,14 @@ class VinylRecognitionSystem:
                 
                 # Add to duplicate cache
                 self.duplicate_detector.add_track(recognition_result)
+
+                with self._website_event_lock:
+                    if self.website_scrobbler.scrobble(recognition_result):
+                        self.stats['website_scrobbles'] += 1
+                    if self._audio_silent.is_set():
+                        self.website_scrobbler.pause()
+                    if self._audio_stopped.is_set():
+                        self.website_scrobbler.stop()
                 
                 # Queue for scrobbling
                 if self.lastfm_scrobbler.queue_scrobble(recognition_result):
@@ -349,7 +395,7 @@ def signal_handler(signum, frame):
 
 def main():
     """Main entry point."""
-    print("🎵 Vinyl Recognition System")
+    print("Vinyl Recognition System")
     print("=" * 50)
     
     # Create system instance
